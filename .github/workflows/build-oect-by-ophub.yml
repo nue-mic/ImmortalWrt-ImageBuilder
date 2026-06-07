@@ -79,7 +79,7 @@ on:
         default: ''
         type: string
       static_gateway:
-        description: "【static 模式必填】上游主路由网关，例如 192.168.1.1 ⚠️必须与 static_ip 在同一 /24 网段"
+        description: "【static 模式必填】网关上游主路由，例如 192.168.1.1 ⚠️必须与 static_ip 在同一 /24 网段"
         required: false
         default: ''
         type: string
