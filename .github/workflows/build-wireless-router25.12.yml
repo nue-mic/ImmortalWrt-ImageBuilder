@@ -652,12 +652,57 @@ jobs:
           echo -e "\n $extra_content_ip" >> ${{ github.workspace }}/mediatek-filogic/info.md
           
           
+      - name: 组装 Release 标题与发行说明
+        env:
+          PROFILE: ${{ github.event.inputs.profile }}
+          INCLUDE_DOCKER: ${{ github.event.inputs.include_docker }}
+          TARGET_LABEL: "Wireless Router (mediatek-filogic 25.12.x)"
+        run: |
+          set -euo pipefail
+          BUILD_TIME=$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M')
+          BUILD_DATE=$(TZ='Asia/Shanghai' date '+%Y%m%d')
+
+          # 可选特性标记（仅展示实际启用的）
+          FEATURES=""
+          [ "${INCLUDE_DOCKER:-}" = "yes" ] && FEATURES="${FEATURES} · 🐳 Docker"
+
+          # Release 标题
+          NAME_PARTS="ImmortalWrt · ${TARGET_LABEL}"
+          [ -n "${PROFILE:-}" ] && NAME_PARTS="${NAME_PARTS} · ${PROFILE}"
+          RELEASE_NAME="${NAME_PARTS} · ${BUILD_TIME} CST"
+
+          # Release 说明
+          RELEASE_BODY_FILE="${{ github.workspace }}/release-body.md"
+          {
+            echo "## 🚀 ImmortalWrt for ${TARGET_LABEL}  ·  ${BUILD_DATE}"
+            echo ""
+            echo "| 项目 | 值 |"
+            echo "| --- | --- |"
+            [ -n "${PROFILE:-}" ] && echo "| Profile | \`${PROFILE}\` |"
+            echo "| 构建时间 | ${BUILD_TIME} (CST, UTC+8) |"
+            echo ""
+            if [ -n "$FEATURES" ]; then
+              echo "✨ **附加特性**：${FEATURES# · }"
+              echo ""
+            fi
+            echo "---"
+            echo ""
+            ORIG_BODY="${{ github.workspace }}/mediatek-filogic/info.md"
+            if [ -f "$ORIG_BODY" ]; then
+              cat "$ORIG_BODY"
+            fi
+          } > "$RELEASE_BODY_FILE"
+
+          echo "RELEASE_NAME=$RELEASE_NAME" >> "$GITHUB_ENV"
+          echo "RELEASE_BODY_FILE=$RELEASE_BODY_FILE" >> "$GITHUB_ENV"
+          echo "✅ Release 标题: $RELEASE_NAME"
+
       - name: Upload ImmortalWrt as release assets
         uses: softprops/action-gh-release@v2.2.1
         with:
           tag_name: ${{ github.event.inputs.profile }}
-          name: ImmortalWrt-Wireless
-          body_path: ${{ github.workspace }}/mediatek-filogic/info.md
+          name: ${{ env.RELEASE_NAME }}
+          body_path: ${{ env.RELEASE_BODY_FILE }}
           files: |
             ${{ github.workspace }}/bin/targets/${{ env.platform }}/*
           token: ${{ secrets.GITHUB_TOKEN }}

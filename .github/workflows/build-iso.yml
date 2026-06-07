@@ -59,6 +59,8 @@ permissions:
 jobs:
   build_immortalwrt:
     runs-on: ubuntu-22.04
+    outputs:
+      release_name: ${{ steps.release_meta.outputs.release_name }}
 
     steps:
       - name: Checkout code
@@ -120,6 +122,29 @@ jobs:
           path: |
             *.img.gz
 
+      - name: 计算 Release 标题
+        id: release_meta
+        env:
+          LUCI: ${{ github.event.inputs.luci_version }}
+          INCLUDE_DOCKER: ${{ github.event.inputs.include_docker }}
+          ENABLE_STORE: ${{ github.event.inputs.enable_store }}
+          TARGET_LABEL: "x86_64 ISO Installer (24.10.x)"
+        run: |
+          set -euo pipefail
+          BUILD_TIME=$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M')
+
+          FEATURES=""
+          [ "${INCLUDE_DOCKER:-}" = "yes" ] && FEATURES="${FEATURES} · 🐳 Docker"
+          [ "${ENABLE_STORE:-}" = "true" ] && FEATURES="${FEATURES} · 🛒 Store"
+
+          NAME_PARTS="ImmortalWrt"
+          [ -n "${LUCI:-}" ] && NAME_PARTS="${NAME_PARTS} ${LUCI}"
+          NAME_PARTS="${NAME_PARTS} · ${TARGET_LABEL}"
+          RELEASE_NAME="${NAME_PARTS} · ${BUILD_TIME} CST"
+
+          echo "release_name=${RELEASE_NAME}" >> "$GITHUB_OUTPUT"
+          echo "✅ Release 标题: ${RELEASE_NAME}"
+
   build_installer_iso:
     runs-on: ubuntu-22.04
     needs: build_immortalwrt
@@ -146,11 +171,39 @@ jobs:
           cd img-installer
           bash autobuild/autobuild.sh "../$firmware_file"
 
+      - name: 组装 Release 标题与发行说明
+        env:
+          TARGET_LABEL: "x86_64 ISO Installer (24.10.x)"
+        run: |
+          set -euo pipefail
+          BUILD_TIME=$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M')
+          BUILD_DATE=$(TZ='Asia/Shanghai' date '+%Y%m%d')
+
+          RELEASE_NAME="${{ needs.build_immortalwrt.outputs.release_name }}"
+
+          {
+            echo "## 🚀 ImmortalWrt for ${TARGET_LABEL}  ·  ${BUILD_DATE}"
+            echo ""
+            echo "| 项目 | 值 |"
+            echo "| --- | --- |"
+            echo "| 构建时间 | ${BUILD_TIME} (CST, UTC+8) |"
+            echo ""
+            echo "---"
+            echo ""
+            ORIG_BODY="${{ github.workspace }}/img-installer/autobuild/info.md"
+            if [ -f "$ORIG_BODY" ]; then
+              cat "$ORIG_BODY"
+            fi
+          } > "${{ github.workspace }}/release-body.md"
+
+          echo "✅ Release 标题: $RELEASE_NAME"
+
       - name: 🚀 上传 ISO 到 Release
         uses: softprops/action-gh-release@v2.2.1
         with:
           tag_name: "Custom-Installer-x86_64-ISO"
-          body_path: "${{ github.workspace }}/img-installer/autobuild/info.md"
+          name: ${{ needs.build_immortalwrt.outputs.release_name }}
+          body_path: "${{ github.workspace }}/release-body.md"
           files: |
             img-installer/output/custom-installer-x86_64.iso
           token: "${{ secrets.GITHUB_TOKEN }}"

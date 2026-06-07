@@ -190,12 +190,71 @@ jobs:
           fi
          
 
+      - name: 组装 Release 标题与发行说明
+        env:
+          LUCI: ${{ github.event.inputs.luci_version }}
+          KERNEL: ${{ github.event.inputs.openwrt_kernel }}
+          BOARD: ${{ github.event.inputs.openwrt_soc }}
+          INCLUDE_DOCKER: ${{ github.event.inputs.include_docker }}
+          REPLACE_BANNER: ${{ github.event.inputs.replace_banner }}
+          SKIP_IB: ${{ github.event.inputs.skip_imagebuilder }}
+          ROOTFS_SIZE: ${{ github.event.inputs.rootfs_partsize }}
+          BUILDER: ${{ github.event.inputs.builder_name }}
+          TARGET_LABEL: "Radxa & Dev Boards (flippy)"
+        run: |
+          set -euo pipefail
+          BUILD_TIME=$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M')
+          BUILD_DATE=$(TZ='Asia/Shanghai' date '+%Y%m%d')
+
+          # 可选特性标记（仅展示实际启用的）
+          FEATURES=""
+          [ "${INCLUDE_DOCKER:-}" = "yes" ] && FEATURES="${FEATURES} · 🐳 Docker"
+          [ "${REPLACE_BANNER:-}" = "true" ] && FEATURES="${FEATURES} · 🎨 Banner"
+          [ "${SKIP_IB:-}" = "true" ] && FEATURES="${FEATURES} · ⚡ 预构建底包"
+
+          # Release 标题
+          NAME_PARTS="ImmortalWrt"
+          [ -n "${LUCI:-}" ] && NAME_PARTS="${NAME_PARTS} ${LUCI}"
+          NAME_PARTS="${NAME_PARTS} · ${TARGET_LABEL}"
+          [ -n "${BOARD:-}" ] && NAME_PARTS="${NAME_PARTS} · ${BOARD}"
+          RELEASE_NAME="${NAME_PARTS} · ${BUILD_TIME} CST"
+
+          # Release 说明
+          RELEASE_BODY_FILE="${{ github.workspace }}/release-body.md"
+          {
+            echo "## 🚀 ImmortalWrt for ${TARGET_LABEL}  ·  ${BUILD_DATE}"
+            echo ""
+            echo "| 项目 | 值 |"
+            echo "| --- | --- |"
+            [ -n "${LUCI:-}" ] && echo "| LuCI 版本 | \`${LUCI}\` |"
+            [ -n "${KERNEL:-}" ] && echo "| 目标内核 | \`${KERNEL}\` |"
+            [ -n "${BOARD:-}" ] && echo "| 设备型号 | \`${BOARD}\` |"
+            [ -n "${ROOTFS_SIZE:-}" ] && echo "| ROOTFS 分区 | \`${ROOTFS_SIZE} MiB\` |"
+            echo "| 构建时间 | ${BUILD_TIME} (CST, UTC+8) |"
+            [ -n "${BUILDER:-}" ] && echo "| 打包者 | ${BUILDER} |"
+            echo ""
+            if [ -n "$FEATURES" ]; then
+              echo "✨ **附加特性**：${FEATURES# · }"
+              echo ""
+            fi
+            echo "---"
+            echo ""
+            ORIG_BODY="${{ github.workspace }}/n1/radxa.md"
+            if [ -f "$ORIG_BODY" ]; then
+              cat "$ORIG_BODY"
+            fi
+          } > "$RELEASE_BODY_FILE"
+
+          echo "RELEASE_NAME=$RELEASE_NAME" >> "$GITHUB_ENV"
+          echo "RELEASE_BODY_FILE=$RELEASE_BODY_FILE" >> "$GITHUB_ENV"
+          echo "✅ Release 标题: $RELEASE_NAME"
+
       - name: Upload firmware to GitHub Releases
         uses: softprops/action-gh-release@v2.2.1
         with:
           tag_name: flippy
-          name: ImmortalWrt for Radxa Series and Similar Devices
-          body_path: ${{ github.workspace }}/n1/radxa.md
+          name: ${{ env.RELEASE_NAME }}
+          body_path: ${{ env.RELEASE_BODY_FILE }}
           files: |
             ${{ env.PACKAGED_OUTPUTPATH }}/*.img.gz
         env:

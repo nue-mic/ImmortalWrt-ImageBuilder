@@ -470,12 +470,91 @@ jobs:
             echo "Renamed to: $NEW_NAME"
           done
 
+      - name: 组装 Release 标题与发行说明
+        env:
+          LUCI: ${{ github.event.inputs.luci_version }}
+          KERNEL: ${{ github.event.inputs.openwrt_kernel }}
+          BOARD: ${{ github.event.inputs.openwrt_board }}
+          INCLUDE_DOCKER: ${{ github.event.inputs.include_docker }}
+          ENABLE_STORE: ${{ github.event.inputs.enable_store }}
+          REPLACE_BANNER: ${{ github.event.inputs.replace_banner }}
+          SKIP_IB: ${{ github.event.inputs.skip_imagebuilder }}
+          NET_MODE: ${{ github.event.inputs.network_mode }}
+          NET_IP: ${{ github.event.inputs.static_ip }}
+          NET_GW: ${{ github.event.inputs.static_gateway }}
+          NET_DNS: ${{ env.NET_DNS_NORMALIZED }}
+          ROOTFS_SIZE: ${{ github.event.inputs.rootfs_partsize }}
+          BUILDER: ${{ github.event.inputs.builder_name }}
+          TARGET_LABEL: "Amlogic/Rockchip Boxes (ophub)"
+        run: |
+          set -euo pipefail
+          BUILD_TIME=$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M')
+          BUILD_DATE=$(TZ='Asia/Shanghai' date '+%Y%m%d')
+
+          if [ -n "${NET_MODE:-}" ]; then
+            if [ "$NET_MODE" = "static" ]; then
+              NET_TAG="Static ${NET_IP}"
+              NET_DESC="🌐 **网络模式**：旁路由静态 IP \`${NET_IP}/24\` → 网关 \`${NET_GW}\`"
+              if [ -n "${NET_DNS:-}" ]; then
+                NET_DESC="${NET_DESC}，DNS \`${NET_DNS}\`"
+              else
+                NET_DESC="${NET_DESC}，DNS 回退使用网关"
+              fi
+            else
+              NET_TAG="DHCP"
+              NET_DESC="🌐 **网络模式**：DHCP 自动获取"
+            fi
+          fi
+
+          FEATURES=""
+          [ "${INCLUDE_DOCKER:-}" = "yes" ] && FEATURES="${FEATURES} · 🐳 Docker"
+          [ "${ENABLE_STORE:-}" = "true" ] && FEATURES="${FEATURES} · 🛒 Store"
+          [ "${REPLACE_BANNER:-}" = "true" ] && FEATURES="${FEATURES} · 🎨 Banner"
+          [ "${SKIP_IB:-}" = "true" ] && FEATURES="${FEATURES} · ⚡ 预构建底包"
+
+          NAME_PARTS="ImmortalWrt"
+          [ -n "${LUCI:-}" ] && NAME_PARTS="${NAME_PARTS} ${LUCI}"
+          NAME_PARTS="${NAME_PARTS} · ${TARGET_LABEL}"
+          [ -n "${BOARD:-}" ] && NAME_PARTS="${NAME_PARTS} · ${BOARD}"
+          [ -n "${NET_TAG:-}" ] && NAME_PARTS="${NAME_PARTS} · ${NET_TAG}"
+          RELEASE_NAME="${NAME_PARTS} · ${BUILD_TIME} CST"
+
+          RELEASE_BODY_FILE="${{ github.workspace }}/release-body.md"
+          {
+            echo "## 🚀 ImmortalWrt for ${TARGET_LABEL}  ·  ${BUILD_DATE}"
+            echo ""
+            echo "| 项目 | 值 |"
+            echo "| --- | --- |"
+            [ -n "${LUCI:-}" ] && echo "| LuCI 版本 | \`${LUCI}\` |"
+            [ -n "${KERNEL:-}" ] && echo "| 目标内核 | \`${KERNEL}\` |"
+            [ -n "${BOARD:-}" ] && echo "| 设备型号 | \`${BOARD}\` |"
+            [ -n "${ROOTFS_SIZE:-}" ] && echo "| ROOTFS 分区 | \`${ROOTFS_SIZE} MiB\` |"
+            echo "| 构建时间 | ${BUILD_TIME} (CST, UTC+8) |"
+            [ -n "${BUILDER:-}" ] && echo "| 打包者 | ${BUILDER} |"
+            echo ""
+            [ -n "${NET_DESC:-}" ] && echo "${NET_DESC}" && echo ""
+            if [ -n "$FEATURES" ]; then
+              echo "✨ **附加特性**：${FEATURES# · }"
+              echo ""
+            fi
+            echo "---"
+            echo ""
+            ORIG_BODY="${{ github.workspace }}/n1/box.md"
+            if [ -f "$ORIG_BODY" ]; then
+              cat "$ORIG_BODY"
+            fi
+          } > "$RELEASE_BODY_FILE"
+
+          echo "RELEASE_NAME=$RELEASE_NAME" >> "$GITHUB_ENV"
+          echo "RELEASE_BODY_FILE=$RELEASE_BODY_FILE" >> "$GITHUB_ENV"
+          echo "✅ Release 标题: $RELEASE_NAME"
+
       - name: Upload firmware to GitHub Releases
         uses: softprops/action-gh-release@v2.2.1
         with:
           tag_name: ophub
-          name: ImmortalWrt for boxs
-          body_path: ${{ github.workspace }}/n1/box.md
+          name: ${{ env.RELEASE_NAME }}
+          body_path: ${{ env.RELEASE_BODY_FILE }}
           files: |
             ${{ env.PACKAGED_OUTPUTPATH }}/*.img.gz
         env:

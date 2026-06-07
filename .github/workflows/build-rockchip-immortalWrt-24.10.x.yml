@@ -195,12 +195,65 @@ jobs:
             echo -e "\n#### 不带docker" >> ${{ github.workspace }}/router-info.md
           fi
 
+      - name: 组装 Release 标题与发行说明
+        env:
+          LUCI: ${{ github.event.inputs.luci_version }}
+          PROFILE: ${{ github.event.inputs.profile }}
+          ROOTFS_SIZE: ${{ github.event.inputs.rootfs_partsize }}
+          INCLUDE_DOCKER: ${{ github.event.inputs.include_docker }}
+          ENABLE_STORE: ${{ github.event.inputs.enable_store }}
+          TARGET_LABEL: "Rockchip (24.10.x)"
+        run: |
+          set -euo pipefail
+          BUILD_TIME=$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M')
+          BUILD_DATE=$(TZ='Asia/Shanghai' date '+%Y%m%d')
+
+          # 可选特性标记（仅展示实际启用的）
+          FEATURES=""
+          [ "${INCLUDE_DOCKER:-}" = "yes" ] && FEATURES="${FEATURES} · 🐳 Docker"
+          [ "${ENABLE_STORE:-}" = "true" ] && FEATURES="${FEATURES} · 🛒 Store"
+
+          # Release 标题
+          NAME_PARTS="ImmortalWrt"
+          [ -n "${LUCI:-}" ] && NAME_PARTS="${NAME_PARTS} ${LUCI}"
+          NAME_PARTS="${NAME_PARTS} · ${TARGET_LABEL}"
+          [ -n "${PROFILE:-}" ] && NAME_PARTS="${NAME_PARTS} · ${PROFILE}"
+          RELEASE_NAME="${NAME_PARTS} · ${BUILD_TIME} CST"
+
+          # Release 说明
+          RELEASE_BODY_FILE="${{ github.workspace }}/release-body.md"
+          {
+            echo "## 🚀 ImmortalWrt for ${TARGET_LABEL}  ·  ${BUILD_DATE}"
+            echo ""
+            echo "| 项目 | 值 |"
+            echo "| --- | --- |"
+            [ -n "${LUCI:-}" ] && echo "| LuCI 版本 | \`${LUCI}\` |"
+            [ -n "${PROFILE:-}" ] && echo "| Profile | \`${PROFILE}\` |"
+            [ -n "${ROOTFS_SIZE:-}" ] && echo "| ROOTFS 分区 | \`${ROOTFS_SIZE} MiB\` |"
+            echo "| 构建时间 | ${BUILD_TIME} (CST, UTC+8) |"
+            echo ""
+            if [ -n "$FEATURES" ]; then
+              echo "✨ **附加特性**：${FEATURES# · }"
+              echo ""
+            fi
+            echo "---"
+            echo ""
+            ORIG_BODY="${{ github.workspace }}/router-info.md"
+            if [ -f "$ORIG_BODY" ]; then
+              cat "$ORIG_BODY"
+            fi
+          } > "$RELEASE_BODY_FILE"
+
+          echo "RELEASE_NAME=$RELEASE_NAME" >> "$GITHUB_ENV"
+          echo "RELEASE_BODY_FILE=$RELEASE_BODY_FILE" >> "$GITHUB_ENV"
+          echo "✅ Release 标题: $RELEASE_NAME"
+
       - name: Upload ImmortWrt as release assets
         uses: softprops/action-gh-release@v2.2.1
         with:
           tag_name: Autobuild
-          name: ImmortWrt-Rockchip
-          body_path: ${{ github.workspace }}/router-info.md
+          name: ${{ env.RELEASE_NAME }}
+          body_path: ${{ env.RELEASE_BODY_FILE }}
           files: |
             ${{ github.workspace }}/bin/targets/rockchip/armv8/*.img.gz
           token: ${{ secrets.GITHUB_TOKEN }}

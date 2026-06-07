@@ -50,6 +50,11 @@ permissions:
 jobs:
   build_immortalwrt:
     runs-on: ubuntu-22.04
+    outputs:
+      release_name: ${{ steps.assemble_release.outputs.release_name }}
+      luci_version: ${{ steps.assemble_release.outputs.luci_version }}
+      include_docker: ${{ steps.assemble_release.outputs.include_docker }}
+      profile: ${{ steps.assemble_release.outputs.profile }}
 
     steps:
       - name: Checkout code
@@ -92,6 +97,31 @@ jobs:
         run: |
           cp ${{ github.workspace }}/bin/targets/x86/64/*squashfs-combined-efi.img.gz ${{ github.workspace }}
 
+      - name: 组装 Release 标题
+        id: assemble_release
+        env:
+          LUCI: ${{ github.event.inputs.luci_version }}
+          INCLUDE_DOCKER: ${{ github.event.inputs.include_docker }}
+          PROFILE: ${{ github.event.inputs.profile }}
+          TARGET_LABEL: "x86_64 ISO Installer (25.12.x)"
+        run: |
+          set -euo pipefail
+          BUILD_TIME=$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M')
+
+          FEATURES=""
+          [ "${INCLUDE_DOCKER:-}" = "yes" ] && FEATURES="${FEATURES} · 🐳 Docker"
+
+          NAME_PARTS="ImmortalWrt"
+          [ -n "${LUCI:-}" ] && NAME_PARTS="${NAME_PARTS} ${LUCI}"
+          NAME_PARTS="${NAME_PARTS} · ${TARGET_LABEL}"
+          RELEASE_NAME="${NAME_PARTS} · ${BUILD_TIME} CST"
+
+          echo "release_name=${RELEASE_NAME}" >> "$GITHUB_OUTPUT"
+          echo "luci_version=${LUCI}" >> "$GITHUB_OUTPUT"
+          echo "include_docker=${INCLUDE_DOCKER}" >> "$GITHUB_OUTPUT"
+          echo "profile=${PROFILE}" >> "$GITHUB_OUTPUT"
+          echo "✅ Release 标题: $RELEASE_NAME"
+
       - name: ✅ 上传固件到 artifact (for ISO generation)
         uses: actions/upload-artifact@v4
         with:
@@ -125,11 +155,50 @@ jobs:
           cd img-installer
           bash autobuild/autobuild.sh "../$firmware_file"
 
+      - name: 组装 Release 标题与发行说明
+        env:
+          LUCI: ${{ needs.build_immortalwrt.outputs.luci_version }}
+          INCLUDE_DOCKER: ${{ needs.build_immortalwrt.outputs.include_docker }}
+          PROFILE: ${{ needs.build_immortalwrt.outputs.profile }}
+          TARGET_LABEL: "x86_64 ISO Installer (25.12.x)"
+        run: |
+          set -euo pipefail
+          BUILD_TIME=$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M')
+          BUILD_DATE=$(TZ='Asia/Shanghai' date '+%Y%m%d')
+
+          FEATURES=""
+          [ "${INCLUDE_DOCKER:-}" = "yes" ] && FEATURES="${FEATURES} · 🐳 Docker"
+
+          RELEASE_BODY_FILE="${{ github.workspace }}/release-body.md"
+          {
+            echo "## 🚀 ImmortalWrt for ${TARGET_LABEL}  ·  ${BUILD_DATE}"
+            echo ""
+            echo "| 项目 | 值 |"
+            echo "| --- | --- |"
+            [ -n "${LUCI:-}" ] && echo "| LuCI 版本 | \`${LUCI}\` |"
+            [ -n "${PROFILE:-}" ] && echo "| ROOTFS 分区 | \`${PROFILE} MiB\` |"
+            echo "| 构建时间 | ${BUILD_TIME} (CST, UTC+8) |"
+            echo ""
+            if [ -n "$FEATURES" ]; then
+              echo "✨ **附加特性**：${FEATURES# · }"
+              echo ""
+            fi
+            echo "---"
+            echo ""
+            ORIG_BODY="${{ github.workspace }}/img-installer/autobuild/info.md"
+            if [ -f "$ORIG_BODY" ]; then
+              cat "$ORIG_BODY"
+            fi
+          } > "$RELEASE_BODY_FILE"
+
+          echo "✅ Release body 已生成: $RELEASE_BODY_FILE"
+
       - name: 🚀 上传 ISO 到 Release
         uses: softprops/action-gh-release@v2.2.1
         with:
           tag_name: "Custom-Installer-x86_64-ISO"
-          body_path: "${{ github.workspace }}/img-installer/autobuild/info.md"
+          name: ${{ needs.build_immortalwrt.outputs.release_name }}
+          body_path: "${{ github.workspace }}/release-body.md"
           files: |
             img-installer/output/custom-installer-x86_64.iso
           token: "${{ secrets.GITHUB_TOKEN }}"
