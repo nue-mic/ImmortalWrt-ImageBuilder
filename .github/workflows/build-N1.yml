@@ -170,12 +170,15 @@ on:
         default: false
         type: boolean
       rootfs_partsize:
-        description: '软件包大小1G固定'
+        description: "ROOTFS 分区大小（MiB）。⚠️ 当前 flippy 链路实际分区固定 1280 MiB，此项暂作记录；升级 eMMC 用户（16GB+/32GB/64GB）请选 4096-8192。原厂 8GB eMMC 建议 1024-2048"
         required: true
         default: "1024"
         type: choice
         options:
           - '1024'
+          - '2048'
+          - '4096'
+          - '8192'
       builder_name:
         description: "设置打包作者的名称"
         required: true

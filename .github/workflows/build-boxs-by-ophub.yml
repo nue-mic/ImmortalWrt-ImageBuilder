@@ -212,12 +212,15 @@ on:
         default: false
         type: boolean
       rootfs_partsize:
-        description: '软件包大小1G固定'
+        description: "ROOTFS 分区大小（MiB，最低 1024）。由 ophub 在打包阶段以 256/<size> 形式重建分区表生效；BOOT 固定 256 MiB。升级 eMMC 用户可选 4096/8192"
         required: true
         default: "1024"
         type: choice
         options:
           - '1024'
+          - '2048'
+          - '4096'
+          - '8192'
       builder_name:
         description: "设置打包作者的名称"
         required: true
@@ -438,6 +441,8 @@ jobs:
           kernel_repo: "ophub/kernel"
           kernel_usage: flippy
           builder_name: ${{ inputs.builder_name }}
+          # BOOT 固定 256 MiB；ROOTFS 取自 inputs.rootfs_partsize（最低 1024，ophub remake 硬下限）
+          openwrt_size: 256/${{ inputs.rootfs_partsize }}
 
       - name: Rename .img.gz files
         id: rename
