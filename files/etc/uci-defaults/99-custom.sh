@@ -23,6 +23,69 @@ else
     . "$SETTINGS_FILE"
 fi
 
+# 检查配置文件network-settings是否存在 该文件由 GitHub Actions 工作流动态生成
+# 提供变量：$network_mode（dhcp/static）、$static_ip、$static_gateway、$static_netmask、$static_dns
+# 仅对单网口设备（旁路由场景）生效；多网口设备此文件被忽略
+network_mode="dhcp"
+static_ip=""
+static_gateway=""
+static_netmask=""
+static_dns=""
+NET_SETTINGS_FILE="/etc/config/network-settings"
+# 仅允许 IPv4 字符与点；DNS 字段额外允许空格（多个 DNS）
+# 注意：这里使用 while/read 解析 KEY=VALUE 而不是 . source 文件，
+# 防止文件内容含 $(...) / 反引号等 shell 元字符在首启时被作为命令执行（命令注入纵深防御）
+if [ ! -f "$NET_SETTINGS_FILE" ]; then
+    echo "network-settings file not found. Using default dhcp mode." >>$LOGFILE
+else
+    while IFS='=' read -r _nk _nv; do
+        # 跳过空行与注释
+        case "$_nk" in
+            ''|'#'*) continue ;;
+        esac
+        # 统一去除值的 CR/LF 与首尾空白
+        _nv=$(echo "$_nv" | tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+        case "$_nk" in
+            network_mode)
+                # 白名单：仅接受 dhcp / static
+                case "$_nv" in
+                    dhcp|static) network_mode="$_nv" ;;
+                    *) echo "network-settings: ignore invalid network_mode='$_nv'" >>$LOGFILE ;;
+                esac
+                ;;
+            static_ip)
+                # 白名单：只允许数字与点
+                case "$_nv" in
+                    ''|*[!0-9.]*) [ -n "$_nv" ] && echo "network-settings: ignore invalid static_ip='$_nv'" >>$LOGFILE ;;
+                    *) static_ip="$_nv" ;;
+                esac
+                ;;
+            static_gateway)
+                case "$_nv" in
+                    ''|*[!0-9.]*) [ -n "$_nv" ] && echo "network-settings: ignore invalid static_gateway='$_nv'" >>$LOGFILE ;;
+                    *) static_gateway="$_nv" ;;
+                esac
+                ;;
+            static_netmask)
+                case "$_nv" in
+                    ''|*[!0-9.]*) [ -n "$_nv" ] && echo "network-settings: ignore invalid static_netmask='$_nv'" >>$LOGFILE ;;
+                    *) static_netmask="$_nv" ;;
+                esac
+                ;;
+            static_dns)
+                # DNS 字段允许空格分隔多个 IP；先归一化逗号/分号到空格
+                _nv=$(echo "$_nv" | tr ',;' '  ')
+                case "$_nv" in
+                    *[!0-9.\ ]*) echo "network-settings: ignore invalid static_dns='$_nv'" >>$LOGFILE ;;
+                    *) static_dns="$_nv" ;;
+                esac
+                ;;
+        esac
+    done < "$NET_SETTINGS_FILE"
+    unset _nk _nv
+    echo "network-settings loaded: mode=$network_mode ip=$static_ip gw=$static_gateway dns='$static_dns'" >>$LOGFILE
+fi
+
 # 1. 先获取所有物理接口列表
 ifnames=""
 for iface in /sys/class/net/*; do
@@ -60,13 +123,51 @@ esac
 
 # 3. 配置网络
 if [ "$count" -eq 1 ]; then
-    # 单网口设备，DHCP模式
-    uci set network.lan.proto='dhcp'
-    uci delete network.lan.ipaddr
-    uci delete network.lan.netmask
-    uci delete network.lan.gateway
-    uci delete network.lan.dns
-    uci commit network
+    if [ "$network_mode" = "static" ] && [ -n "$static_ip" ] && [ -n "$static_gateway" ]; then
+        # 单网口设备，旁路由静态 IP 模式
+        uci set network.lan.proto='static'
+        uci set network.lan.ipaddr="$static_ip"
+        uci set network.lan.netmask="${static_netmask:-255.255.255.0}"
+        uci set network.lan.gateway="$static_gateway"
+        uci -q delete network.lan.dns
+        if [ -n "$static_dns" ]; then
+            for d in $static_dns; do
+                uci add_list network.lan.dns="$d"
+            done
+        else
+            # 未填写 DNS 时退化为网关
+            uci add_list network.lan.dns="$static_gateway"
+        fi
+        uci commit network
+
+        # 旁路由：关闭 LAN 上的 DHCPv4 服务器（避免与上游主路由 DHCP 抢答），保留 dnsmasq DNS 转发
+        uci set dhcp.lan.ignore='1'
+        # 一并关闭 IPv6 RA/DHCPv6 派发，防止与上游主路由抢 IPv6 默认网关
+        uci set dhcp.lan.dhcpv6='disabled'
+        uci set dhcp.lan.ra='disabled'
+        uci -q delete dhcp.lan.ra_flags
+        uci commit dhcp
+
+        echo "single-nic static mode applied: ip=$static_ip mask=${static_netmask:-255.255.255.0} gw=$static_gateway dns='$static_dns'" >>$LOGFILE
+    else
+        # 单网口设备，DHCP 模式（默认）
+        uci set network.lan.proto='dhcp'
+        uci -q delete network.lan.ipaddr
+        uci -q delete network.lan.netmask
+        uci -q delete network.lan.gateway
+        uci -q delete network.lan.dns
+        uci commit network
+
+        # 清理可能从上一版 static 模式残留的 dhcp.lan 配置（幂等：让 dhcp 模式始终回到 OpenWrt 默认）
+        # 场景：用户先刷 static 模式 → sysupgrade 保留配置 → 再刷 dhcp 模式新固件时若不还原会留下 ignore=1
+        uci -q delete dhcp.lan.ignore
+        uci -q delete dhcp.lan.dhcpv6
+        uci -q delete dhcp.lan.ra
+        uci -q delete dhcp.lan.ra_flags
+        uci commit dhcp
+
+        echo "single-nic dhcp mode applied (dhcp.lan residuals cleaned)" >>$LOGFILE
+    fi
 elif [ "$count" -gt 1 ]; then
     # 多网口设备配置
     # 配置WAN
@@ -80,7 +181,7 @@ elif [ "$count" -gt 1 ]; then
     uci set network.wan6.proto='dhcpv6'
 
     # 查找 br-lan 设备 section
-    section=$(uci show network | awk -F '[.=]' '/\.@?device\[\d+\]\.name=.br-lan.$/ {print $2; exit}')
+    section=$(uci show network | awk -F '[.=]' '/\.@?device\[[0-9]+\]\.name=.br-lan.$/ {print $2; exit}')
     if [ -z "$section" ]; then
         echo "error：cannot find device 'br-lan'." >>$LOGFILE
     else
