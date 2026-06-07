@@ -400,6 +400,8 @@ jobs:
 
       - name: Rename .img.gz file
         id: rename
+        env:
+          NET_MODE: ${{ github.event.inputs.network_mode }}
         run: |
           set -euo pipefail
           FILE=$(ls ${{ env.PACKAGED_OUTPUTPATH }}/*.img.gz | head -n1)
@@ -411,13 +413,20 @@ jobs:
           [ -n "$KERNEL_VERSION" ] || { echo "::error::无法从文件名提取内核版本: $FILENAME"; exit 1; }
           LUCI_VERSION="${{ github.event.inputs.luci_version }}"
 
+          # 网络模式标记：白名单仅 static 取 static，其余一律 dhcp，
+          # 防止异常值混进文件名；用于让 dhcp/static 两版在同一 release 共存不互相覆盖
+          case "${NET_MODE:-dhcp}" in
+            static) NET_SLUG="static" ;;
+            *)      NET_SLUG="dhcp" ;;
+          esac
+
           # PREBUILT_LUCI_VERSION 仅在 skip_imagebuilder=true 分支被写入 GITHUB_ENV，
           # 默认值兜底，避免 set -u 下未定义变量报错
           if [ -n "${PREBUILT_LUCI_VERSION:-}" ]; then
              echo "PREBUILT_LUCI_VERSION is not empty: $PREBUILT_LUCI_VERSION"
-             mv "$FILE" "${{ env.PACKAGED_OUTPUTPATH }}/immortalwrt-$PREBUILT_LUCI_VERSION-phicomm-n1-btrfs-$KERNEL_VERSION.img.gz"
+             mv "$FILE" "${{ env.PACKAGED_OUTPUTPATH }}/immortalwrt-$PREBUILT_LUCI_VERSION-phicomm-n1-$NET_SLUG-btrfs-$KERNEL_VERSION.img.gz"
           else
-             mv "$FILE" "${{ env.PACKAGED_OUTPUTPATH }}/immortalwrt-$LUCI_VERSION-phicomm-n1-btrfs-$KERNEL_VERSION.img.gz"
+             mv "$FILE" "${{ env.PACKAGED_OUTPUTPATH }}/immortalwrt-$LUCI_VERSION-phicomm-n1-$NET_SLUG-btrfs-$KERNEL_VERSION.img.gz"
           fi
 
 

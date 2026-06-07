@@ -270,9 +270,19 @@ jobs:
 
       - name: Rename .img.gz files
         id: rename
+        env:
+          NET_MODE: ${{ github.event.inputs.network_mode }}
         run: |
           MODEL=${{ inputs.openwrt_board }}
           LUCI_VERSION="${{ github.event.inputs.luci_version }}"
+
+          # 网络模式标记：白名单仅 static 取 static，其余一律 dhcp，
+          # 防止异常值混进文件名；用于让 dhcp/static 两版在同一 release 共存不互相覆盖
+          # 注意：多网口设备 network_mode 在固件层被忽略，此标记仅反映打包时所选意图
+          case "${NET_MODE:-dhcp}" in
+            static) NET_SLUG="static" ;;
+            *)      NET_SLUG="dhcp" ;;
+          esac
 
           for FILE in ${{ env.PACKAGED_OUTPUTPATH }}/*.img.gz; do
             echo "Processing file: $FILE"
@@ -283,7 +293,7 @@ jobs:
               continue
             fi
 
-            NEW_NAME="immortalwrt-${LUCI_VERSION}-${MODEL}-btrfs-${KERNEL_VERSION}.img.gz"
+            NEW_NAME="immortalwrt-${LUCI_VERSION}-${MODEL}-${NET_SLUG}-btrfs-${KERNEL_VERSION}.img.gz"
             mv "$FILE" "${{ env.PACKAGED_OUTPUTPATH }}/$NEW_NAME"
             echo "Renamed to: $NEW_NAME"
           done
