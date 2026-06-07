@@ -221,7 +221,7 @@ on:
       builder_name:
         description: "设置打包作者的名称"
         required: true
-        default: 'wukongdaily'
+        default: 'geek.net'
       network_mode:
         description: "LAN 网络模式（仅单网口设备生效；多网口设备此项被忽略）。dhcp=保持自动获取；static=旁路由静态 IP（自动关闭 DHCP server，保留 DNS 转发）"
         required: true
