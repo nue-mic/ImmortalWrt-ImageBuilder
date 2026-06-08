@@ -180,15 +180,14 @@ fi
 cp "$VMDK" "$WORK_DIR/${VMDK_NAME}"
 
 # ============ 3. tar 打包成 OVA ============
-# --format=ustar：POSIX ustar，禁止 GNU 扩展头
+# --format=ustar：POSIX ustar 1988 — 没有 PaxHeader / 扩展头，ESXi 干净解析
 # -b 1：block factor = 512B（默认 20 会把整个归档填充到 10KB 倍数，多余 padding 可能让 NFC 解析错位）
-# --pax-option：删 PAX 扩展属性，防 PaxHeader 子条目污染
-# --owner / --group=0：跨平台一致
+# --owner / --group=0：跨平台一致，归档里不带本地 uid/gid
 # 文件顺序：.ovf 必须第一个（ESXi 流式解析强制要求）
+# 注：ustar 不支持 --pax-option（PaxHeader 是 pax 格式专有）；ustar 本身就不写扩展头，无需删
 tar --format=ustar \
     --owner=0 --group=0 \
     -b 1 \
-    --pax-option='delete=atime,delete=ctime,delete=mtime' \
     -cf "$OUT_OVA" \
     -C "$WORK_DIR" \
     "${BASE_NAME}.ovf" \
