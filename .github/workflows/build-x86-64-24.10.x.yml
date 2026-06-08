@@ -128,7 +128,11 @@ jobs:
             base="${img_gz%.img.gz}"
             echo "==============================================="
             echo "▶ 处理 $img_gz"
-            sudo gunzip -kf "$img_gz"
+            # OpenWrt 24.10 .img.gz 末尾附加 sha256 metadata，gunzip rc=2 但 .img 完整
+            if ! sudo gunzip -kf "$img_gz"; then
+              [ -f "$base.img" ] || { echo "❌ gunzip 真的失败了" >&2; exit 1; }
+              echo "  (gzip trailing garbage warning ignored, .img 已正确生成)"
+            fi
             # adapter_type=lsilogic 与 OVF SCSI ResourceSubType 严格匹配
             sudo qemu-img convert -f raw -O vmdk \
                 -o subformat=streamOptimized,adapter_type=lsilogic \

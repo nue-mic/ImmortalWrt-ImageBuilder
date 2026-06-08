@@ -110,7 +110,12 @@ jobs:
             echo "==============================================="
             echo "▶ 处理 $img_gz"
             # 1) 解压 → raw img
-            sudo gunzip -kf "$img_gz"
+            #    OpenWrt 23.05 / 24.10 的 .img.gz 末尾附加了 sha256 metadata，
+            #    gunzip 会报 "trailing garbage ignored"（rc=2），但 .img 解出来是完整正确的
+            if ! sudo gunzip -kf "$img_gz"; then
+              [ -f "$base.img" ] || { echo "❌ gunzip 真的失败了" >&2; exit 1; }
+              echo "  (gzip trailing garbage warning ignored, .img 已正确生成)"
+            fi
             # 2) raw → streamOptimized vmdk
             #    adapter_type=lsilogic 与 OVF 里 SCSI ResourceSubType 严格匹配，
             #    防 ESXi 7.0 U2 因 vmdk descriptor ddb.adapterType 与 OVF 不一致而拒绝
