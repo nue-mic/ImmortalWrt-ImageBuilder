@@ -95,28 +95,40 @@ jobs:
           immortalwrt/imagebuilder:x86-64-openwrt-${luci_version} /bin/bash /home/build/immortalwrt/build.sh
 
 
-      - name: 后处理 - 生成 VMDK 镜像（供 ESXi / VMware 使用）
+      - name: 后处理 - 生成 VMDK 与 OVA 镜像（双轨：Workstation 用 vmdk.zip / ESXi 用 ova）
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq qemu-utils zip
+          sudo apt-get install -y -qq qemu-utils zip tar
+          chmod +x "${{ github.workspace }}/x86-64/make-ova.sh"
+          PROFILE_MB="${{ github.event.inputs.profile }}"
           cd "${{ github.workspace }}/bin/targets/x86/64"
           echo "▶ ImageBuilder 原始产物清单："
           ls -lh *.img.gz *.tar.gz 2>/dev/null || true
-          # 仅对 squashfs 系列（BIOS + EFI）转 VMDK，对齐主流定制平台的产物口味
           shopt -s nullglob
           for img_gz in *-squashfs-combined.img.gz *-squashfs-combined-efi.img.gz; do
             base="${img_gz%.img.gz}"
-            echo "▶ 转换 $img_gz → ${base}.vmdk.zip"
+            echo "▶ 处理 $img_gz"
+            # 1) 解压 → raw img
             sudo gunzip -kf "$img_gz"
+            # 2) raw → streamOptimized vmdk
             sudo qemu-img convert -f raw -O vmdk -o subformat=streamOptimized "$base.img" "$base.vmdk"
+            # 3) 用 vmdk 打 OVA（ESXi 一键部署友好）。文件名是否含 -efi 决定 firmware
+            if [[ "$base" == *-efi ]]; then
+              firmware="efi"
+            else
+              firmware="bios"
+            fi
+            sudo "${{ github.workspace }}/x86-64/make-ova.sh" "$base.vmdk" "$firmware" "$PROFILE_MB" "$base.ova"
+            # 4) 把 vmdk 收进 zip（保留供 VMware Workstation / Player 用户下载）
             sudo zip -m -j "$base.vmdk.zip" "$base.vmdk"
+            # 5) 清理中间产物
             sudo rm -f "$base.img"
           done
           # 把所有产物的属主切回 runner，避免后续 step 出现权限问题
           sudo chown -R "$(id -u):$(id -g)" .
-          echo "✅ VMDK 后处理完成，最终产物清单："
-          ls -lh *.img.gz *.vmdk.zip *.tar.gz 2>/dev/null || true
+          echo "✅ 后处理完成，最终产物清单："
+          ls -lh *.img.gz *.vmdk.zip *.ova *.tar.gz 2>/dev/null || true
 
       - name: Create info
         run: |
@@ -174,15 +186,36 @@ jobs:
             fi
             echo "---"
             echo ""
-            echo "## 📦 下载镜像（选择指南）"
+            echo "## 📦 下载镜像（按使用场景选择）"
             echo ""
-            echo "| 文件 | 适用场景 |"
+            echo "### 🖥️ 物理机 / U 盘 / 硬盘安装"
+            echo ""
+            echo "| 文件 | 说明 |"
             echo "| --- | --- |"
-            echo "| \`*-squashfs-combined.img.gz\` | **不知道选哪个就选我** — 物理机 Legacy BIOS 启动，dd 写盘后即可使用 |"
-            echo "| \`*-squashfs-combined-efi.img.gz\` | 物理机 UEFI 启动 — 请确认主板/虚拟机已切到 EFI 模式 |"
-            echo "| \`*-squashfs-combined.vmdk.zip\` | ESXi / VMware Workstation 用 — 解压后导入磁盘（BIOS 引导） |"
-            echo "| \`*-squashfs-combined-efi.vmdk.zip\` | ESXi / VMware Workstation 用 — 解压后导入磁盘（EFI 引导） |"
-            echo "| \`*-rootfs.tar.gz\` | Docker / LXC 等容器部署，解压后可作为根文件系统 |"
+            echo "| \`*-squashfs-combined.img.gz\` | **不知道选哪个就选我** — Legacy BIOS 启动，gunzip 解压后 dd 写盘即可 |"
+            echo "| \`*-squashfs-combined-efi.img.gz\` | UEFI 启动 — 请先在主板/虚拟机里切到 EFI 模式 |"
+            echo ""
+            echo "### 🏢 VMware ESXi 7.x / 8.x（推荐用 OVA）"
+            echo ""
+            echo "| 文件 | 说明 |"
+            echo "| --- | --- |"
+            echo "| \`*-squashfs-combined.ova\` | ESXi 一键部署（Legacy BIOS）— Host Client 选 \"创建/注册虚拟机\" → \"从 OVF 或 OVA 文件部署虚拟机\"，上传 ova，下一步即可 |"
+            echo "| \`*-squashfs-combined-efi.ova\` | ESXi 一键部署（UEFI）— 同上 |"
+            echo ""
+            echo "> ⚠️ ESXi 用户**请勿**直接上传 vmdk.zip 解压出来的 .vmdk 到 datastore — qemu-img 产生的 streamOptimized 格式不是 ESXi datastore 原生格式，会报 \"无法访问文件\"。要么用上面的 .ova，要么 SSH 进 ESXi 跑 \`vmkfstools -i src.vmdk -d thin dst.vmdk\` 转换。"
+            echo ""
+            echo "### 💻 VMware Workstation / Player / Fusion"
+            echo ""
+            echo "| 文件 | 说明 |"
+            echo "| --- | --- |"
+            echo "| \`*-squashfs-combined.vmdk.zip\` | 解压后 \"打开虚拟机\" 时引用 .vmdk 即可（Legacy BIOS） |"
+            echo "| \`*-squashfs-combined-efi.vmdk.zip\` | 同上，新建虚拟机时记得选 UEFI 固件 |"
+            echo ""
+            echo "### 🐳 Docker / LXC 容器"
+            echo ""
+            echo "| 文件 | 说明 |"
+            echo "| --- | --- |"
+            echo "| \`*-rootfs.tar.gz\` | 直接作为容器根文件系统使用 |"
             echo ""
             echo "> 默认仅发布 **squashfs** 版本（支持 overlay 出厂重置、空间利用率更高）。如需 ext4 镜像，可在仓库 Issues 反馈。"
             echo ""
@@ -209,6 +242,8 @@ jobs:
             ${{ github.workspace }}/bin/targets/x86/64/*-squashfs-combined-efi.img.gz
             ${{ github.workspace }}/bin/targets/x86/64/*-squashfs-combined.vmdk.zip
             ${{ github.workspace }}/bin/targets/x86/64/*-squashfs-combined-efi.vmdk.zip
+            ${{ github.workspace }}/bin/targets/x86/64/*-squashfs-combined.ova
+            ${{ github.workspace }}/bin/targets/x86/64/*-squashfs-combined-efi.ova
             ${{ github.workspace }}/bin/targets/x86/64/*-rootfs.tar.gz
           token: ${{ secrets.GITHUB_TOKEN }}
         env:
