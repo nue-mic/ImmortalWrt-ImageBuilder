@@ -106,6 +106,38 @@ jobs:
               immortalwrt/imagebuilder:x86-64-openwrt-23.05.4 /bin/bash /home/build/immortalwrt/build.sh
           done
 
+      - name: 后处理 - 生成 VMDK 与 OVA 镜像（双轨：Workstation 用 vmdk.zip / ESXi 用 ova）
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-utils zip tar jq
+          chmod +x "${{ github.workspace }}/x86-64/make-ova.sh"
+          cd "${{ github.workspace }}/bin/targets/x86/64"
+          echo "▶ ImageBuilder 原始产物清单："
+          ls -lh *.img.gz *.tar.gz 2>/dev/null || true
+          shopt -s nullglob
+          for img_gz in *-squashfs-combined.img.gz *-squashfs-combined-efi.img.gz; do
+            base="${img_gz%.img.gz}"
+            echo "==============================================="
+            echo "▶ 处理 $img_gz"
+            sudo gunzip -kf "$img_gz"
+            sudo qemu-img convert -f raw -O vmdk \
+                -o subformat=streamOptimized,adapter_type=lsilogic \
+                "$base.img" "$base.vmdk"
+            if [[ "$base" == *-efi ]]; then
+              firmware="efi"
+            else
+              firmware="bios"
+            fi
+            sudo "${{ github.workspace }}/x86-64/make-ova.sh" "$base.vmdk" "$firmware" "$base.ova"
+            sudo zip -m -j "$base.vmdk.zip" "$base.vmdk"
+            sudo rm -f "$base.img"
+          done
+          sudo chown -R "$(id -u):$(id -g)" .
+          echo "==============================================="
+          echo "✅ 后处理完成，最终产物清单："
+          ls -lh *.img.gz *.vmdk.zip *.ova *.tar.gz 2>/dev/null || true
+
       - name: Create info
         run: |
           cat > ${{ github.workspace }}/router-info.md <<EOF
@@ -160,6 +192,39 @@ jobs:
             fi
             echo "---"
             echo ""
+            echo "## 📦 下载镜像（按使用场景选择）"
+            echo ""
+            echo "### 🖥️ 物理机 / U 盘 / 硬盘安装"
+            echo ""
+            echo "| 文件 | 说明 |"
+            echo "| --- | --- |"
+            echo "| \`*-squashfs-combined.img.gz\` | **不知道选哪个就选我** — Legacy BIOS 启动，gunzip 解压后 dd 写盘即可 |"
+            echo "| \`*-squashfs-combined-efi.img.gz\` | UEFI 启动 — 请先在主板/虚拟机里切到 EFI 模式 |"
+            echo ""
+            echo "### 🏢 VMware ESXi 7.x / 8.x（推荐用 OVA）"
+            echo ""
+            echo "| 文件 | 说明 |"
+            echo "| --- | --- |"
+            echo "| \`*-squashfs-combined.ova\` | ESXi 一键部署（Legacy BIOS）— Host Client → \"创建/注册虚拟机\" → \"从 OVF 或 OVA 文件部署虚拟机\" |"
+            echo "| \`*-squashfs-combined-efi.ova\` | ESXi 一键部署（UEFI）— 同上 |"
+            echo ""
+            echo "### 💻 VMware Workstation / Player / Fusion"
+            echo ""
+            echo "| 文件 | 说明 |"
+            echo "| --- | --- |"
+            echo "| \`*-squashfs-combined.vmdk.zip\` | 解压后 \"打开虚拟机\" 引用 .vmdk 即可（BIOS） |"
+            echo "| \`*-squashfs-combined-efi.vmdk.zip\` | 同上，新建虚拟机时记得选 UEFI 固件 |"
+            echo ""
+            echo "### 🐳 Docker / LXC 容器"
+            echo ""
+            echo "| 文件 | 说明 |"
+            echo "| --- | --- |"
+            echo "| \`*-rootfs.tar.gz\` | 直接作为容器根文件系统使用 |"
+            echo ""
+            echo "> ⚠️ ESXi 用户**请勿**直接挂 vmdk.zip 解压的 .vmdk 到 datastore，会报 \"无法访问文件\"。一律用 .ova 部署。"
+            echo ""
+            echo "---"
+            echo ""
             ORIG_BODY="${{ github.workspace }}/router-info.md"
             if [ -f "$ORIG_BODY" ]; then
               cat "$ORIG_BODY"
@@ -177,7 +242,13 @@ jobs:
           name: ${{ env.RELEASE_NAME }}
           body_path: ${{ env.RELEASE_BODY_FILE }}
           files: |
-            ${{ github.workspace }}/bin/targets/x86/64/immortalwrt-23.05.4-x86-64-generic-squashfs-combined-efi.img.gz
+            ${{ github.workspace }}/bin/targets/x86/64/*-squashfs-combined.img.gz
+            ${{ github.workspace }}/bin/targets/x86/64/*-squashfs-combined-efi.img.gz
+            ${{ github.workspace }}/bin/targets/x86/64/*-squashfs-combined.vmdk.zip
+            ${{ github.workspace }}/bin/targets/x86/64/*-squashfs-combined-efi.vmdk.zip
+            ${{ github.workspace }}/bin/targets/x86/64/*-squashfs-combined.ova
+            ${{ github.workspace }}/bin/targets/x86/64/*-squashfs-combined-efi.ova
+            ${{ github.workspace }}/bin/targets/x86/64/*-rootfs.tar.gz
           token: ${{ secrets.GITHUB_TOKEN }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
