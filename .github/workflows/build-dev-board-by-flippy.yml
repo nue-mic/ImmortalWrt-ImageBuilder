@@ -63,7 +63,7 @@ on:
         description: |
           是否编译 Docker 插件
         required: true
-        default: 'no'
+        default: 'yes'
         type: choice
         options:
           - 'yes'
@@ -76,7 +76,7 @@ on:
       replace_banner:
         description: '替换为ImmortalWrt的banner信息'
         required: false
-        default: false
+        default: true
         type: boolean
       rootfs_partsize:
         description: '软件包大小1G固定'

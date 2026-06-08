@@ -149,7 +149,7 @@ on:
         description: |
           是否编译 Docker 插件
         required: true
-        default: 'no'
+        default: 'yes'
         type: choice
         options:
           - 'yes'
@@ -167,7 +167,7 @@ on:
       replace_banner:
         description: '替换为ImmortalWrt的banner信息'
         required: false
-        default: false
+        default: true
         type: boolean
       rootfs_partsize:
         description: "ROOTFS 分区大小（MiB）。⚠️ 当前 flippy 链路实际分区固定 1280 MiB，此项暂作记录；升级 eMMC 用户（16GB+/32GB/64GB）请选 4096-8192。原厂 8GB eMMC 建议 1024-2048"
@@ -186,20 +186,20 @@ on:
       network_mode:
         description: "LAN 网络模式（N1 单网口）。dhcp=保持自动获取；static=旁路由静态 IP（自动关闭 DHCP server，保留 DNS 转发）"
         required: true
-        default: 'dhcp'
+        default: 'static'
         type: choice
         options:
           - dhcp
           - static
       static_ip:
-        description: "【static 模式必填】LAN 静态 IP，例如 192.168.1.2 ⚠️必须与主路由同网段，子网掩码固定 255.255.255.0"
+        description: "【static 模式】LAN 静态 IP，默认 192.168.1.2 可自由修改 ⚠️必须与主路由同网段，子网掩码固定 255.255.255.0"
         required: false
-        default: ''
+        default: '192.168.1.2'
         type: string
       static_gateway:
-        description: "【static 模式必填】网关上游主路由，例如 192.168.1.1 ⚠️必须与 static_ip 在同一 /24 网段"
+        description: "【static 模式】网关上游主路由，默认 192.168.1.1 可自由修改 ⚠️必须与 static_ip 在同一 /24 网段"
         required: false
-        default: ''
+        default: '192.168.1.1'
         type: string
       static_dns:
         description: "【static 模式可选】DNS 服务器，多个用空格分隔（最多 3 个），留空则使用网关作为 DNS"
