@@ -99,27 +99,31 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq qemu-utils zip tar
+          sudo apt-get install -y -qq qemu-utils zip tar jq
           chmod +x "${{ github.workspace }}/x86-64/make-ova.sh"
-          PROFILE_MB="${{ github.event.inputs.profile }}"
           cd "${{ github.workspace }}/bin/targets/x86/64"
           echo "▶ ImageBuilder 原始产物清单："
           ls -lh *.img.gz *.tar.gz 2>/dev/null || true
           shopt -s nullglob
           for img_gz in *-squashfs-combined.img.gz *-squashfs-combined-efi.img.gz; do
             base="${img_gz%.img.gz}"
+            echo "==============================================="
             echo "▶ 处理 $img_gz"
             # 1) 解压 → raw img
             sudo gunzip -kf "$img_gz"
             # 2) raw → streamOptimized vmdk
-            sudo qemu-img convert -f raw -O vmdk -o subformat=streamOptimized "$base.img" "$base.vmdk"
-            # 3) 用 vmdk 打 OVA（ESXi 一键部署友好）。文件名是否含 -efi 决定 firmware
+            #    adapter_type=lsilogic 与 OVF 里 SCSI ResourceSubType 严格匹配，
+            #    防 ESXi 7.0 U2 因 vmdk descriptor ddb.adapterType 与 OVF 不一致而拒绝
+            sudo qemu-img convert -f raw -O vmdk \
+                -o subformat=streamOptimized,adapter_type=lsilogic \
+                "$base.img" "$base.vmdk"
+            # 3) 用 vmdk 打 OVA（make-ova.sh 自动读 vmdk virtual-size 设置 OVF capacity）
             if [[ "$base" == *-efi ]]; then
               firmware="efi"
             else
               firmware="bios"
             fi
-            sudo "${{ github.workspace }}/x86-64/make-ova.sh" "$base.vmdk" "$firmware" "$PROFILE_MB" "$base.ova"
+            sudo "${{ github.workspace }}/x86-64/make-ova.sh" "$base.vmdk" "$firmware" "$base.ova"
             # 4) 把 vmdk 收进 zip（保留供 VMware Workstation / Player 用户下载）
             sudo zip -m -j "$base.vmdk.zip" "$base.vmdk"
             # 5) 清理中间产物
@@ -127,6 +131,7 @@ jobs:
           done
           # 把所有产物的属主切回 runner，避免后续 step 出现权限问题
           sudo chown -R "$(id -u):$(id -g)" .
+          echo "==============================================="
           echo "✅ 后处理完成，最终产物清单："
           ls -lh *.img.gz *.vmdk.zip *.ova *.tar.gz 2>/dev/null || true
 
@@ -202,7 +207,15 @@ jobs:
             echo "| \`*-squashfs-combined.ova\` | ESXi 一键部署（Legacy BIOS）— Host Client 选 \"创建/注册虚拟机\" → \"从 OVF 或 OVA 文件部署虚拟机\"，上传 ova，下一步即可 |"
             echo "| \`*-squashfs-combined-efi.ova\` | ESXi 一键部署（UEFI）— 同上 |"
             echo ""
-            echo "> ⚠️ ESXi 用户**请勿**直接上传 vmdk.zip 解压出来的 .vmdk 到 datastore — qemu-img 产生的 streamOptimized 格式不是 ESXi datastore 原生格式，会报 \"无法访问文件\"。要么用上面的 .ova，要么 SSH 进 ESXi 跑 \`vmkfstools -i src.vmdk -d thin dst.vmdk\` 转换。"
+            echo "> ⚠️ ESXi 用户**请勿**直接上传 vmdk.zip 解压出来的 .vmdk 到 datastore — qemu-img 产生的 streamOptimized 格式不是 ESXi datastore 原生格式，会报 \"无法访问文件\"。"
+            echo ">"
+            echo "> 🆘 **如果 .ova 也报错（回退方案）**：SSH 到 ESXi 主机执行下面 3 条命令（datastore1 改成你的数据存储名）："
+            echo "> \`\`\`bash"
+            echo "> # 1. 解压 vmdk.zip 后用 scp 上传到 /vmfs/volumes/datastore1/"
+            echo "> # 2. 在 ESXi shell 转换为 datastore 原生格式"
+            echo "> vmkfstools -i /vmfs/volumes/datastore1/source.vmdk -d thin /vmfs/volumes/datastore1/openwrt.vmdk"
+            echo "> # 3. 新建虚拟机时选 \"使用现有硬盘\"，指向 openwrt.vmdk 即可"
+            echo "> \`\`\`"
             echo ""
             echo "### 💻 VMware Workstation / Player / Fusion"
             echo ""
