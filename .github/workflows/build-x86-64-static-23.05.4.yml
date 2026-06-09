@@ -1,0 +1,385 @@
+name: build-x86-64-static-immortalwrt-23.05.4
+
+on:
+  workflow_dispatch:
+    inputs:
+      custom_router_ip:
+        description: "请设置路由器的管理地址(仅对多网口路由器有效) 格式:192.168.x.1 或 10.x.x.1"
+        required: true
+        default: "192.168.100.1"
+      profile:
+        description: '请输入要编译固件大小 单位(MB)'
+        required: true
+        default: '1024'
+      enable_store:
+        description: "集成 store 商店"
+        required: false
+        type: boolean
+        default: true
+      include_docker:
+        description: |
+          是否编译 Docker 插件
+        required: true
+        default: 'yes'
+        type: choice
+        options:
+          - 'yes'
+          - 'no'
+      network_mode:
+        description: "LAN 网络模式（仅单网口 VM 生效；多网口设备此项被忽略）。dhcp=保持自动获取；static=旁路由静态 IP（自动关闭 DHCP server、IPv6 RA，保留 DNS 转发）"
+        required: true
+        default: 'static'
+        type: choice
+        options:
+          - dhcp
+          - static
+      static_ip:
+        description: "【static 模式】LAN 静态 IP，默认 192.168.1.2 可自由修改 ⚠️必须与主路由同网段，子网掩码固定 255.255.255.0"
+        required: false
+        default: '192.168.1.2'
+        type: string
+      static_gateway:
+        description: "【static 模式】上游主路由网关，默认 192.168.1.1 可自由修改 ⚠️必须与 static_ip 在同一 /24 网段"
+        required: false
+        default: '192.168.1.1'
+        type: string
+      static_dns:
+        description: "【static 模式可选】DNS 服务器,多个用空格分隔（最多 3 个），留空则使用网关作为 DNS"
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v3
+
+      - name: Set executable permissions
+        run: chmod +x ${{ github.workspace }}/x86-64/build23.sh
+
+      - name: Save Custom Router IP into OpenWrt files
+        run: |
+          mkdir -p "${{ github.workspace }}/custom"
+          echo "${{ github.event.inputs.custom_router_ip }}" > "${{ github.workspace }}/custom/custom_router_ip.txt"
+          echo "您设置的路由器管理地址是:${{ github.event.inputs.custom_router_ip }}"
+          # 后续步骤会将该文件映射到路由器/etc/config/custom_router_ip.txt 以便用于开机脚本99-custom.sh读取用户设置的ip
+          # 该字段仅对多网口设备生效；单网口 VM 走下面的 network_mode/static_ip 链路
+
+      - name: 校验 network 输入 (fail-fast)
+        env:
+          NET_MODE: ${{ github.event.inputs.network_mode }}
+          NET_IP: ${{ github.event.inputs.static_ip }}
+          NET_GW: ${{ github.event.inputs.static_gateway }}
+          NET_DNS: ${{ github.event.inputs.static_dns }}
+        run: |
+          set -euo pipefail
+          # 归一化 DNS 分隔符：允许用户用逗号/分号/Tab，统一替换为空格
+          NET_DNS_NORM=$(echo "${NET_DNS:-}" | tr ',;\t' '   ')
+
+          oct='(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9][0-9]|[0-9])'
+          re="^${oct}\.${oct}\.${oct}\.${oct}$"
+          validate_ipv4() { [[ "$1" =~ $re ]]; }
+
+          # 纵深防御：无论模式，任何非空字段都必须是合法 IPv4
+          # 防止 dhcp 模式下用户输入命令注入字符串（如 $(reboot)）被写入 network-settings
+          if [ -n "$NET_IP" ]; then
+            validate_ipv4 "$NET_IP" || { echo "::error::static_ip 不是合法 IPv4: $NET_IP"; exit 1; }
+          fi
+          if [ -n "$NET_GW" ]; then
+            validate_ipv4 "$NET_GW" || { echo "::error::static_gateway 不是合法 IPv4: $NET_GW"; exit 1; }
+          fi
+          if [ -n "$NET_DNS_NORM" ]; then
+            dns_count=0
+            for d in $NET_DNS_NORM; do
+              validate_ipv4 "$d" || { echo "::error::static_dns 中含非法 IPv4: $d （多个DNS请用空格分隔，不要用逗号）"; exit 1; }
+              dns_count=$((dns_count + 1))
+            done
+            if [ "$dns_count" -gt 3 ]; then
+              echo "::error::static_dns 最多 3 个，当前 $dns_count 个"
+              exit 1
+            fi
+          fi
+
+          echo "NET_DNS_NORMALIZED=$NET_DNS_NORM" >> "$GITHUB_ENV"
+
+          # 仅 static 模式继续做必填与拓扑校验
+          if [ "$NET_MODE" != "static" ]; then
+            echo "ℹ️ network_mode=$NET_MODE，已通过基础校验，跳过 static 模式专属校验"
+            exit 0
+          fi
+
+          [ -n "$NET_IP" ] || { echo "::error::network_mode=static 时 static_ip 不能为空"; exit 1; }
+          [ -n "$NET_GW" ] || { echo "::error::network_mode=static 时 static_gateway 不能为空"; exit 1; }
+
+          if [ "$NET_IP" = "$NET_GW" ]; then
+            echo "::error::static_ip 不能等于 static_gateway，否则与主路由 IP 冲突立刻失联"
+            exit 1
+          fi
+          ip_net=$(echo "$NET_IP" | awk -F. '{print $1"."$2"."$3}')
+          gw_net=$(echo "$NET_GW" | awk -F. '{print $1"."$2"."$3}')
+          if [ "$ip_net" != "$gw_net" ]; then
+            echo "::error::static_ip ($NET_IP) 与 static_gateway ($NET_GW) 不在同一 /24 网段，首启后将失联"
+            exit 1
+          fi
+          ip_last=$(echo "$NET_IP" | awk -F. '{print $4}')
+          if [ "$ip_last" = "0" ] || [ "$ip_last" = "1" ] || [ "$ip_last" = "255" ]; then
+            echo "::error::static_ip 不能以 .0/.1/.255 结尾（保留地址或常见网关位），建议在 .2-.254 之间挑一个未被占用的值"
+            exit 1
+          fi
+
+          echo "✅ static 模式校验通过：ip=$NET_IP gw=$NET_GW dns='${NET_DNS_NORM:-<auto: use gateway>}'"
+
+      - name: 生成 network-settings 配置文件（供 99-custom.sh 首次启动时读取）
+        env:
+          NET_MODE: ${{ github.event.inputs.network_mode }}
+          NET_IP: ${{ github.event.inputs.static_ip }}
+          NET_GW: ${{ github.event.inputs.static_gateway }}
+          NET_DNS: ${{ env.NET_DNS_NORMALIZED }}
+        run: |
+          set -euo pipefail
+          # 与 custom_router_ip.txt 共用同一个 mount 目录（docker run 把这里 mount 到固件的 /etc/config）
+          mkdir -p "${{ github.workspace }}/custom"
+          OUT="${{ github.workspace }}/custom/network-settings"
+          rm -f "$OUT"
+          {
+            printf 'network_mode=%s\n' "$NET_MODE"
+            printf 'static_ip=%s\n' "$NET_IP"
+            printf 'static_gateway=%s\n' "$NET_GW"
+            printf 'static_netmask=%s\n' "255.255.255.0"
+            printf 'static_dns=%s\n' "$NET_DNS"
+          } > "$OUT"
+          echo "已生成 network-settings："
+          cat "$OUT"
+
+      - name: Enable Store integration
+        run: |
+          if [ "${{ github.event.inputs.enable_store }}" == "true" ]; then
+            echo 'CUSTOM_PACKAGES="$CUSTOM_PACKAGES luci-app-store"' >> shell/custom-packages.sh
+            echo "✅ 已追加 luci-app-store"
+          else
+            echo "❎ 未启用 luci-app-store"
+          fi
+
+      - name: Build ImmortalWrt-x86-64-efi 23.05.4 (static / dhcp 模式)
+        run: |
+          profiles="${{ github.event.inputs.profile }}"
+          include_docker="${{ github.event.inputs.include_docker }}"
+
+          IFS=',' read -r -a profile_array <<< "$profiles"
+
+          for profile in "${profile_array[@]}"; do
+            echo "Building for profile: $profile"
+
+            # 不再向容器内传 PPPoE 三个环境变量，build23.sh 中的 pppoe-settings 文件会写空值
+            # 99-custom.sh 看到 enable_pppoe= 空串则不启用 PPPoE，OK 兼容
+            docker run --rm -i \
+              --user root \
+              -v "${{ github.workspace }}/bin:/home/build/immortalwrt/bin" \
+              -v "${{ github.workspace }}/files:/home/build/immortalwrt/files" \
+              -v "${{ github.workspace }}/custom:/home/build/immortalwrt/files/etc/config" \
+              -v "${{ github.workspace }}/x86-64/imm.config:/home/build/immortalwrt/.config" \
+              -v "${{ github.workspace }}/shell:/home/build/immortalwrt/shell" \
+              -v "${{ github.workspace }}/x86-64/build23.sh:/home/build/immortalwrt/build.sh" \
+              -e PROFILE=$profile \
+              -e INCLUDE_DOCKER=$include_docker \
+              -e ENABLE_PPPOE=no \
+              immortalwrt/imagebuilder:x86-64-openwrt-23.05.4 /bin/bash /home/build/immortalwrt/build.sh
+          done
+
+      - name: 后处理 - 生成 VMDK 与 OVA 镜像（双轨：Workstation 用 vmdk.zip / ESXi 用 ova）
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-utils zip tar jq
+          chmod +x "${{ github.workspace }}/x86-64/make-ova.sh"
+          cd "${{ github.workspace }}/bin/targets/x86/64"
+          echo "▶ ImageBuilder 原始产物清单："
+          ls -lh *.img.gz *.tar.gz 2>/dev/null || true
+          shopt -s nullglob
+          for img_gz in *-squashfs-combined.img.gz *-squashfs-combined-efi.img.gz; do
+            base="${img_gz%.img.gz}"
+            echo "==============================================="
+            echo "▶ 处理 $img_gz"
+            # OpenWrt 23.05 .img.gz 末尾附加 sha256 metadata，gunzip rc=2 但 .img 完整
+            if ! sudo gunzip -kf "$img_gz"; then
+              [ -f "$base.img" ] || { echo "❌ gunzip 真的失败了" >&2; exit 1; }
+              echo "  (gzip trailing garbage warning ignored, .img 已正确生成)"
+            fi
+            sudo qemu-img convert -f raw -O vmdk \
+                -o subformat=streamOptimized,adapter_type=lsilogic \
+                "$base.img" "$base.vmdk"
+            if [[ "$base" == *-efi ]]; then
+              firmware="efi"
+            else
+              firmware="bios"
+            fi
+            sudo "${{ github.workspace }}/x86-64/make-ova.sh" "$base.vmdk" "$firmware" "$base.ova"
+            sudo zip -m -j "$base.vmdk.zip" "$base.vmdk"
+            sudo rm -f "$base.img"
+          done
+          sudo chown -R "$(id -u):$(id -g)" .
+          echo "==============================================="
+          echo "✅ 后处理完成，最终产物清单："
+          ls -lh *.img.gz *.vmdk.zip *.ova *.tar.gz 2>/dev/null || true
+
+      - name: Create info
+        run: |
+          cat > ${{ github.workspace }}/router-info.md <<EOF
+          ## 📡 路由器后台信息
+          <a href="https://wkdaily.cpolar.cn/archives/1">
+           <img src="https://img.shields.io/badge/若下载慢可套用国内加速站下载-FC7C0D?logo=github&logoColor=fff&labelColor=000&style=for-the-badge"/>
+          </a>
+
+          - 🏠 **多网口后台地址**: ${{ github.event.inputs.custom_router_ip }}
+          - 🏠 **单网口 static IP**: ${{ github.event.inputs.static_ip }} （网络模式：${{ github.event.inputs.network_mode }}）
+          - 👤 **用户名**: root
+          - 🔑 **密码**: 无
+          EOF
+
+          if [ "${{ github.event.inputs.include_docker }}" == "yes" ]; then
+            extra_content="#### 默认带docker"
+            echo -e "\n$extra_content" >> ${{ github.workspace }}/router-info.md
+          else
+            echo -e "\n#### 不带docker" >> ${{ github.workspace }}/router-info.md
+          fi
+
+      - name: 组装 Release 标题与发行说明
+        env:
+          INCLUDE_DOCKER: ${{ github.event.inputs.include_docker }}
+          ENABLE_STORE: ${{ github.event.inputs.enable_store }}
+          PROFILE: ${{ github.event.inputs.profile }}
+          NET_MODE: ${{ github.event.inputs.network_mode }}
+          NET_IP: ${{ github.event.inputs.static_ip }}
+          NET_GW: ${{ github.event.inputs.static_gateway }}
+          NET_DNS: ${{ env.NET_DNS_NORMALIZED }}
+          TARGET_LABEL: 'x86_64 (23.05.4) · [static/dhcp 单网口模式]'
+        run: |
+          set -euo pipefail
+          BUILD_TIME=$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M')
+          BUILD_DATE=$(TZ='Asia/Shanghai' date '+%Y%m%d')
+
+          FEATURES=""
+          [ "${INCLUDE_DOCKER:-}" = "yes" ] && FEATURES="${FEATURES} · 🐳 Docker"
+          [ "${ENABLE_STORE:-}" = "true" ] && FEATURES="${FEATURES} · 🛒 Store"
+          if [ "${NET_MODE:-}" = "static" ]; then
+            FEATURES="${FEATURES} · 🏷️ static (${NET_IP} → ${NET_GW})"
+          else
+            FEATURES="${FEATURES} · 🌐 dhcp"
+          fi
+
+          RELEASE_NAME="ImmortalWrt 23.05.4 · ${TARGET_LABEL} · ${BUILD_TIME} CST"
+
+          RELEASE_BODY_FILE="${{ github.workspace }}/release-body.md"
+          {
+            echo "## 🚀 ImmortalWrt for ${TARGET_LABEL}  ·  ${BUILD_DATE}"
+            echo ""
+            echo "| 项目 | 值 |"
+            echo "| --- | --- |"
+            [ -n "${PROFILE:-}" ] && echo "| ROOTFS 分区 | \`${PROFILE} MiB\` |"
+            echo "| 网络模式 | \`${NET_MODE}\` |"
+            if [ "${NET_MODE:-}" = "static" ]; then
+              echo "| LAN 静态 IP | \`${NET_IP}\` |"
+              echo "| 网关 | \`${NET_GW}\` |"
+              echo "| 子网掩码 | \`255.255.255.0\` |"
+              echo "| DNS | \`${NET_DNS:-<未指定，使用网关>}\` |"
+            fi
+            echo "| 构建时间 | ${BUILD_TIME} (CST, UTC+8) |"
+            echo ""
+            if [ -n "$FEATURES" ]; then
+              echo "✨ **附加特性**：${FEATURES# · }"
+              echo ""
+            fi
+            echo "---"
+            echo ""
+            echo "## ⚙️ 单网口 VM 网络配置说明"
+            echo ""
+            if [ "${NET_MODE:-}" = "static" ]; then
+              echo "本固件以 **static 模式** 构建，首次启动后单网口 VM 将自动配置为旁路由："
+              echo ""
+              echo "- LAN 静态 IP：\`${NET_IP}\`"
+              echo "- 网关：\`${NET_GW}\`"
+              echo "- 子网掩码：\`255.255.255.0\`"
+              echo "- DNS：\`${NET_DNS:-使用网关 ${NET_GW}}\`"
+              echo "- **自动关闭** LAN DHCP server（避免与主路由抢答）"
+              echo "- **自动关闭** IPv6 RA/DHCPv6（避免抢 IPv6 默认网关）"
+              echo "- 保留 dnsmasq DNS 转发"
+              echo ""
+              echo "首启后用浏览器访问 \`http://${NET_IP}\` 即可进入 LuCI 管理后台。"
+            else
+              echo "本固件以 **dhcp 模式** 构建，首次启动后单网口 VM 走自动获取 IP："
+              echo ""
+              echo "- LAN 接口 proto=dhcp，向上游路由器索取 IP"
+              echo "- 适合作为透明网关或临时调试使用"
+              echo "- 进入路由后请到 LuCI 查看实际分配的 IP 地址再 SSH/HTTP 接入"
+            fi
+            echo ""
+            echo "> 多网口 VM 不受 \`network_mode\` 影响，仍按 \`custom_router_ip\` 配置 LAN IP（默认 ${{ github.event.inputs.custom_router_ip }}）"
+            echo ""
+            echo "---"
+            echo ""
+            echo "## 📦 下载镜像（按使用场景选择）"
+            echo ""
+            echo "### 🖥️ 物理机 / U 盘 / 硬盘安装"
+            echo ""
+            echo "| 文件 | 说明 |"
+            echo "| --- | --- |"
+            echo "| \`*-squashfs-combined.img.gz\` | **不知道选哪个就选我** — Legacy BIOS 启动，gunzip 解压后 dd 写盘即可 |"
+            echo "| \`*-squashfs-combined-efi.img.gz\` | UEFI 启动 — 请先在主板/虚拟机里切到 EFI 模式 |"
+            echo ""
+            echo "### 🏢 VMware ESXi 7.x / 8.x（推荐用 OVA）"
+            echo ""
+            echo "| 文件 | 说明 |"
+            echo "| --- | --- |"
+            echo "| \`*-squashfs-combined.ova\` | ESXi 一键部署（Legacy BIOS） |"
+            echo "| \`*-squashfs-combined-efi.ova\` | ESXi 一键部署（UEFI） |"
+            echo ""
+            echo "### 💻 VMware Workstation / Player / Fusion"
+            echo ""
+            echo "| 文件 | 说明 |"
+            echo "| --- | --- |"
+            echo "| \`*-squashfs-combined.vmdk.zip\` | 解压后 \"打开虚拟机\" 引用 .vmdk 即可（BIOS） |"
+            echo "| \`*-squashfs-combined-efi.vmdk.zip\` | 同上，新建虚拟机时记得选 UEFI 固件 |"
+            echo ""
+            echo "### 🐳 Docker / LXC 容器"
+            echo ""
+            echo "| 文件 | 说明 |"
+            echo "| --- | --- |"
+            echo "| \`*-rootfs.tar.gz\` | 直接作为容器根文件系统使用 |"
+            echo ""
+            echo "> ⚠️ ESXi 用户**请勿**直接挂 vmdk.zip 解压的 .vmdk 到 datastore，会报 \"无法访问文件\"。一律用 .ova 部署。"
+            echo ""
+            echo "---"
+            echo ""
+            ORIG_BODY="${{ github.workspace }}/router-info.md"
+            if [ -f "$ORIG_BODY" ]; then
+              cat "$ORIG_BODY"
+            fi
+          } > "$RELEASE_BODY_FILE"
+
+          echo "RELEASE_NAME=$RELEASE_NAME" >> "$GITHUB_ENV"
+          echo "RELEASE_BODY_FILE=$RELEASE_BODY_FILE" >> "$GITHUB_ENV"
+          echo "✅ Release 标题: $RELEASE_NAME"
+
+      - name: Upload ImmortWrt as release assets
+        uses: softprops/action-gh-release@v2.2.1
+        with:
+          tag_name: Autobuild-x86-64-static
+          name: ${{ env.RELEASE_NAME }}
+          body_path: ${{ env.RELEASE_BODY_FILE }}
+          files: |
+            ${{ github.workspace }}/bin/targets/x86/64/*-squashfs-combined.img.gz
+            ${{ github.workspace }}/bin/targets/x86/64/*-squashfs-combined-efi.img.gz
+            ${{ github.workspace }}/bin/targets/x86/64/*-squashfs-combined.vmdk.zip
+            ${{ github.workspace }}/bin/targets/x86/64/*-squashfs-combined-efi.vmdk.zip
+            ${{ github.workspace }}/bin/targets/x86/64/*-squashfs-combined.ova
+            ${{ github.workspace }}/bin/targets/x86/64/*-squashfs-combined-efi.ova
+            ${{ github.workspace }}/bin/targets/x86/64/*-rootfs.tar.gz
+          token: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
