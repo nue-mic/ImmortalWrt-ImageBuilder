@@ -77,14 +77,19 @@ on:
           - dhcp
           - static
       static_ip:
-        description: "【static 模式】LAN 静态 IP，默认 192.168.1.2 可自由修改 ⚠️必须与主路由同网段，子网掩码固定 255.255.255.0"
+        description: "【static 模式】LAN 静态 IP，默认 192.168.1.2 可自由修改。子网掩码见 static_netmask（可自定义），不强制与网关同网段"
         required: false
         default: '192.168.1.2'
         type: string
       static_gateway:
-        description: "【static 模式】网关上游主路由，默认 192.168.1.1 可自由修改 ⚠️必须与 static_ip 在同一 /24 网段"
+        description: "【static 模式】上游主路由网关，默认 192.168.1.1 可自由修改。不强制与 static_ip 同网段（支持大网段/跨段网关）"
         required: false
         default: '192.168.1.1'
+        type: string
+      static_netmask:
+        description: "【static 模式】子网掩码，默认 255.255.255.0 可自由修改（大网段如 255.255.224.0 也支持，不校验与网关是否同段）"
+        required: false
+        default: '255.255.255.0'
         type: string
       static_dns:
         description: "【static 模式可选】DNS 服务器，多个用空格分隔（最多 3 个），留空则使用网关作为 DNS"
@@ -113,6 +118,7 @@ jobs:
           NET_MODE: ${{ github.event.inputs.network_mode }}
           NET_IP: ${{ github.event.inputs.static_ip }}
           NET_GW: ${{ github.event.inputs.static_gateway }}
+          NET_MASK: ${{ github.event.inputs.static_netmask }}
           NET_DNS: ${{ github.event.inputs.static_dns }}
         run: |
           set -euo pipefail
@@ -131,6 +137,9 @@ jobs:
           fi
           if [ -n "$NET_GW" ]; then
             validate_ipv4 "$NET_GW" || { echo "::error::static_gateway 不是合法 IPv4: $NET_GW"; exit 1; }
+          fi
+          if [ -n "$NET_MASK" ]; then
+            validate_ipv4 "$NET_MASK" || { echo "::error::static_netmask 不是合法的点分十进制子网掩码: $NET_MASK"; exit 1; }
           fi
           if [ -n "$NET_DNS_NORM" ]; then
             dns_count=0
@@ -162,27 +171,18 @@ jobs:
             echo "::error::static_ip 不能等于 static_gateway，否则与主路由 IP 冲突立刻失联"
             exit 1
           fi
-          # 同网段校验（/24）
-          ip_net=$(echo "$NET_IP" | awk -F. '{print $1"."$2"."$3}')
-          gw_net=$(echo "$NET_GW" | awk -F. '{print $1"."$2"."$3}')
-          if [ "$ip_net" != "$gw_net" ]; then
-            echo "::error::static_ip ($NET_IP) 与 static_gateway ($NET_GW) 不在同一 /24 网段，首启后将失联。请检查：(1) 打开主路由后台确认其 LAN IP 段；(2) static_ip 改为同前三段（例 192.168.1.x，x 取 2-254）"
-            exit 1
-          fi
-          # IP 末位不能为 .0/.1/.255（网络地址/常见网关位/广播地址）
-          ip_last=$(echo "$NET_IP" | awk -F. '{print $4}')
-          if [ "$ip_last" = "0" ] || [ "$ip_last" = "1" ] || [ "$ip_last" = "255" ]; then
-            echo "::error::static_ip 不能以 .0/.1/.255 结尾（保留地址或常见网关位），建议在 .2-.254 之间挑一个未被占用的值"
-            exit 1
-          fi
+          # 不再做"同 /24 网段"与"IP 末位 .0/.1/.255"校验：
+          # 大网段（如掩码 255.255.224.0）下网关可与 LAN IP 跨第三段，末位 .0/.255 也可能是合法主机地址，
+          # 一律交由用户自行决定（掩码见 static_netmask，怎么填都允许）。
 
-          echo "✅ static 模式校验通过：ip=$NET_IP gw=$NET_GW dns='${NET_DNS_NORM:-<auto: use gateway>}'"
+          echo "✅ static 模式校验通过：ip=$NET_IP mask=${NET_MASK:-255.255.255.0} gw=$NET_GW dns='${NET_DNS_NORM:-<auto: use gateway>}'"
 
       - name: 生成 network-settings 配置文件（供 99-custom.sh 首次启动时读取）
         env:
           NET_MODE: ${{ github.event.inputs.network_mode }}
           NET_IP: ${{ github.event.inputs.static_ip }}
           NET_GW: ${{ github.event.inputs.static_gateway }}
+          NET_MASK: ${{ github.event.inputs.static_netmask }}
           NET_DNS: ${{ env.NET_DNS_NORMALIZED }}
         run: |
           set -euo pipefail
@@ -195,7 +195,7 @@ jobs:
             printf 'network_mode=%s\n' "$NET_MODE"
             printf 'static_ip=%s\n' "$NET_IP"
             printf 'static_gateway=%s\n' "$NET_GW"
-            printf 'static_netmask=%s\n' "255.255.255.0"
+            printf 'static_netmask=%s\n' "${NET_MASK:-255.255.255.0}"
             printf 'static_dns=%s\n' "$NET_DNS"
           } > "$OUT"
           echo "已生成 network-settings："
@@ -309,7 +309,9 @@ jobs:
           NET_MODE: ${{ github.event.inputs.network_mode }}
           NET_IP: ${{ github.event.inputs.static_ip }}
           NET_GW: ${{ github.event.inputs.static_gateway }}
+          NET_MASK: ${{ github.event.inputs.static_netmask }}
           NET_DNS: ${{ env.NET_DNS_NORMALIZED }}
+          ROOTFS_SIZE: ${{ github.event.inputs.rootfs_partsize }}
           BUILDER: ${{ github.event.inputs.builder_name }}
         run: |
           set -euo pipefail
@@ -320,7 +322,7 @@ jobs:
           # 网络模式分支
           if [ "$NET_MODE" = "static" ]; then
             NET_TAG="Static ${NET_IP}"
-            NET_DESC="🌐 **网络模式**：旁路由静态 IP \`${NET_IP}/24\` → 网关 \`${NET_GW}\`"
+            NET_DESC="🌐 **网络模式**：旁路由静态 IP \`${NET_IP}\`（掩码 \`${NET_MASK}\`）→ 网关 \`${NET_GW}\`"
             if [ -n "${NET_DNS:-}" ]; then
               NET_DESC="${NET_DESC}，DNS \`${NET_DNS}\`"
             else
@@ -350,6 +352,7 @@ jobs:
             echo "| LuCI 版本 | \`${LUCI}\` |"
             echo "| 目标内核 | \`${KERNEL}\` |"
             echo "| 设备型号 | \`${BOARD}\` |"
+            [ -n "${ROOTFS_SIZE:-}" ] && echo "| ROOTFS 分区 | \`${ROOTFS_SIZE} MiB\`（BOOT 固定 256 MiB） |"
             echo "| 构建时间 | ${BUILD_TIME} (CST, UTC+8) |"
             echo "| 打包者 | ${BUILDER} |"
             echo ""

@@ -229,7 +229,7 @@ jobs:
             [ -n "${LUCI:-}" ] && echo "| LuCI 版本 | \`${LUCI}\` |"
             [ -n "${KERNEL:-}" ] && echo "| 目标内核 | \`${KERNEL}\` |"
             [ -n "${BOARD:-}" ] && echo "| 设备型号 | \`${BOARD}\` |"
-            [ -n "${ROOTFS_SIZE:-}" ] && echo "| ROOTFS 分区 | \`${ROOTFS_SIZE} MiB\` |"
+            [ -n "${ROOTFS_SIZE:-}" ] && echo "| ROOTFS 分区 | \`${ROOTFS_SIZE} MiB\`（BOOT 固定 256 MiB） |"
             echo "| 构建时间 | ${BUILD_TIME} (CST, UTC+8) |"
             [ -n "${BUILDER:-}" ] && echo "| 打包者 | ${BUILDER} |"
             echo ""
